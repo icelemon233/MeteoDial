@@ -23,13 +23,21 @@ async function checkDesktop() {
   try {
     app = await _electron.launch({
       executablePath: process.env.GUANXIANG_TEST_EXE || require('electron'),
-      args: process.env.GUANXIANG_TEST_EXE ? [] : [project],
+      args: [
+        ...(process.env.GUANXIANG_TEST_EXE ? [] : [project]),
+        '--qa-data', profile, '--ui-qa-hidden', '--disable-renderer-backgrounding',
+        '--disable-background-timer-throttling', '--disable-gpu',
+      ],
       env: { ...process.env, GUANXIANG_PROFILE: profile },
       timeout: 45000,
     });
     const window = await mainPage(app);
     const errors = [];
     window.on('pageerror', (error) => errors.push(error.message));
+    await window.locator('#dial').waitFor();
+    assert.equal(await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().some(w=>w.isVisible())),false);
+    assert.equal(await window.locator('.cn-link').count(),3);
+    await window.locator('.to-forecast').click();
     await window.locator('#hour-chart svg, .offline-case').first().waitFor({ timeout: 60000 });
     if (!(await window.locator('#hour-chart svg').count())) await window.locator('.retry').click();
     await window.locator('#hour-chart svg').waitFor({ timeout: 60000 });
@@ -37,12 +45,15 @@ async function checkDesktop() {
     await window.keyboard.press('Control+k');
     await window.locator('#place-query').fill('环翠');
     await window.locator('#results button').first().click();
-    await window.locator('#nav [data-nav=cases]').click();
+    await window.locator('.brand').click();
+    await window.locator('[data-nav=cases]').click();
     await window.locator('.event-row[href="#/cases/2023-c3"]').click();
     await window.locator('.event-sections').getByRole('link',{name:'越过渤海的冷流雪'}).click();
     await window.locator('.case-local summary').click();
     assert.equal(await window.locator('.case-local tbody tr').count(), 24);
     assert.equal(await window.locator('.map-panel').count(), 1);
+    assert.equal(await window.locator('#play').getAttribute('aria-pressed'), 'false');
+    await window.locator('#play').click();
     await window.waitForFunction(() => document.querySelector('#play').getAttribute('aria-pressed') === 'true');
     const first = await window.locator('#frame-slider').inputValue();
     await window.waitForFunction(ix => document.querySelector('#frame-slider').value !== ix, first);
@@ -71,7 +82,8 @@ async function checkDesktop() {
     await window.locator('.guide-switch').click();
     assert.equal(await window.locator('.guide-switch').getAttribute('aria-pressed'), 'false');
     assert.equal(await window.locator('.reading').count(), 1);
-    await window.locator('#nav [data-nav=cases]').click();
+    await window.locator('.brand').click();
+    await window.locator('[data-nav=cases]').click();
     await window.locator('.event-row[href="#/cases/2021-c2"]').click();
     await window.locator('.event-sections').getByRole('link',{name:'郑州一小时的极端雨强'}).click();
     await window.waitForFunction(() => document.querySelector('#frame-slider')?.max === '60');
@@ -87,7 +99,20 @@ async function checkDesktop() {
     assert.equal(await floodSlider.getAttribute('aria-valuetext'), '7/19 00:00');
     assert.equal(await window.locator('#play').getAttribute('aria-pressed'), 'false');
     await window.locator('#play').click();
-    await window.waitForFunction(() => document.querySelector('#frame-slider').value === '25');
+    await window.waitForFunction(() => document.querySelector('#frame-slider').value === '25', undefined,
+      { timeout: 18000, polling: 50 }).catch(async error => {
+      const state = await window.evaluate(() => ({
+        selected: document.querySelector('#frame-slider').value,
+        stamp: document.querySelector('#frame-time').textContent,
+        running: document.querySelector('#play').getAttribute('aria-pressed'),
+        speed: document.querySelector('#playback-rate').value,
+        hidden: document.hidden,
+        maps: [...document.querySelectorAll('.map-panel')].map(p => [
+          p.dataset.layer, p.querySelector('.map-message').textContent,
+        ]),
+      }));
+      throw new Error('Playback did not reach 7/19 21:00. ' + JSON.stringify(state), {cause:error});
+    });
     await speed.selectOption('0.5');
     assert.equal(await window.locator('#play').getAttribute('aria-pressed'), 'true');
     await floodSlider.press('Home');
@@ -135,7 +160,24 @@ async function checkDesktop() {
       releaseLayer();
       await window.unroute(slowLayer);
     }
-    await checkLayoutPlayback(window);
+    const playback = await checkLayoutPlayback(window);
+    console.log('Playback', playback);
+    await window.locator('.brand').click();
+    await window.locator('[data-nav=typhoons]').click();
+    await window.locator('.storm-tabs button:last-child').click();
+    await window.locator('.storm-fix').waitFor();
+    await window.locator('.storm-year select').selectOption('2021');
+    await window.locator('.storm-choice select').selectOption('2106');
+    await window.locator('.storm-time select').selectOption('5');
+    await window.locator('.storm-next').click();
+    assert.equal(await window.locator('.storm-time select').inputValue(), '6');
+    await window.locator('#settings-nav').click();
+    await window.locator('[data-value="dark"]').click();
+    await window.waitForFunction(() => document.documentElement.dataset.theme==='dark');
+    await window.locator('#breadcrumb a').click();
+    await window.locator('.storm-fix').waitFor();
+    assert.equal(await window.locator('.storm-time select').inputValue(), '6');
+    assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().some(w=>w.isVisible())),false);
     assert.deepEqual(errors, []);
     console.log('区县预报、地点搜索、地图布局及循环回放检查通过');
   } finally {
@@ -150,6 +192,6 @@ async function checkDesktop() {
   }
 }
 checkDesktop().catch((error) => {
-  console.error(error.message);
+  console.error(error.stack || error.message);
   process.exitCode = 1;
 });

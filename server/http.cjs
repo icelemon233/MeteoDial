@@ -52,7 +52,7 @@ async function api(url) {
     case '/api/station': {
       const p = byId.get(q.get('id'));
       if (!p) throw Error('地点不存在');
-      return {...await observations(matchFromQuery(p,q)),cmaChecked:true};
+      return { ...await observations(matchFromQuery(p, q)), cmaChecked: true, cityChecked: true };
     }
     case '/api/run':
       return latestRun();
@@ -206,7 +206,7 @@ async function forwarded(remote, url) {
         statusCode: response.status,
       });
     if (result === null) throw Error('共享数据服务格式异常');
-    if (url.pathname==='/api/station' && result.closest && !result.cmaChecked) {
+    if (url.pathname==='/api/station' && result.closest && !result.cityChecked) {
       const place=byId.get(url.searchParams.get('id'));
       if (place) return withCmaReport(result,matchFromQuery(place,url.searchParams));
     }
@@ -312,8 +312,8 @@ async function startServer(cacheDir, port = 0, { upstream = null } = {}) {
       );
       if (
         !(
-          /^shared\/(?:levels|timeline|satellite|products)\.mjs$/.test(rel) ||
-          /^(ui\/|assets\/(?:data\/|cases\/|brand\/app-icon-(?:32|256)\.png$|icon\.ico$))/.test(rel)
+          /^shared\/(?:levels|timeline|satellite|products|outlook)\.mjs$/.test(rel) ||
+          /^(ui\/|assets\/(?:data\/|cases\/|brand\/(?:app-icon-(?:dark-)?(?:32|256)|portrait)\.png$|icon\.ico$))/.test(rel)
         ) ||
         rel.includes('..') ||
         rel.includes('\\') ||

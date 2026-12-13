@@ -25,7 +25,7 @@ test('发布身份、历史 AppID 和版本化图标在桌面与安装器之间�
   assert.equal(product.DataDirectory, '{userappdata}\\观象');
 });
 
-test('图标导出来自同一气压计母图，ICO 小尺寸及日夜场景可核实', () => {
+test('观象气压计双主题图标与图集导出一致，ICO 小尺寸及日夜场景可核实', () => {
   const digest = (buffer) => createHash('sha256').update(buffer).digest('hex');
   assert.equal(brand.variant, 'weather-barometer');
   for (const [rel, sha] of Object.entries(brand.files)) {
@@ -34,7 +34,21 @@ test('图标导出来自同一气压计母图，ICO 小尺寸及日夜场景可�
   const ico = fs.readFileSync(path.join(root, 'assets/icon.ico'));
   const sizes = [];
   for (let i = 0; i < ico.readUInt16LE(4); i++) sizes.push(ico[6 + 16 * i] || 256);
-  assert.deepEqual(sizes, [16, 20, 24, 32, 40, 48, 64, 128, 256]);
+  assert.deepEqual(sizes, [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]);
+  const pair = require('../scripts/icon-set.json');
+  assert.equal(pair.app, product.Name);
+  assert.equal(brand.sourceVersion, pair.version);
+  assert.deepEqual(brand.editions, ['05', '08']);
+  assert.equal(pair.files['app.ico'], brand.files['icon.ico']);
+  assert.equal(
+    pair.dark.files['app.ico'],
+    digest(fs.readFileSync(path.join(root, 'desktop/app-dark.ico')))
+  );
+  for (const n of [32, 256]) {
+    assert.equal(pair.files[n + '.png'], brand.files['brand/app-icon-' + n + '.png']);
+    assert.equal(pair.dark.files[n + '.png'], brand.files['brand/app-icon-dark-' + n + '.png']);
+    assert.notEqual(pair.files[n + '.png'], pair.dark.files[n + '.png']);
+  }
   const scenes = require('../installer/inno/assets/manifest.json');
   assert.equal(scenes.product, product.Name);
   for (const f of scenes.files) {

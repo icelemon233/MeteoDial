@@ -34,3 +34,5 @@ ERA5 云端数据块通过 numcodecs.js 解码，numcodecs.js 与 fflate 的 MIT
 历史台风路径根据日本气象厅 RSMC 东京最佳路径的实际定位时次整理。近期台风信息使用中央气象台和香港天文台的分析及预报。https://www.jma.go.jp/jma/jma-eng/jma-center/rsmc-hp-pub-eg/besttrack.html  https://typhoon.nmc.cn/
 地形等高线由 Mapzen Terrain Tiles 的 Terrarium 高程数据提取。各地原始高程资料及归属见 https://github.com/tilezen/joerd/blob/master/docs/attribution.md 与 https://registry.opendata.aws/terrain-tiles/
 郑州 2021 年 7 月 20 日逐次 B13 亮温由日本气象厅葵花八号 AHI HSD 经定标、重新投影和截取生成，原始观测来自 NOAA 开放归档。https://registry.opendata.aws/noaa-himawari/
+
+Interface symbols: Lucide 1.61.0, ISC and MIT. See licences/Lucide.txt.

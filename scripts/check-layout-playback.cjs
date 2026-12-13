@@ -9,7 +9,8 @@ function gate() {
 
 async function checkLayoutPlayback(page) {
   const origin = new URL(page.url()).origin;
-  await page.goto(origin + '/?layout-playback#/cases/2021-c2?section=henan-2021&time=2021-07-19T12%3A00%3A00Z');
+  // A new document is required even when the previous trial ended at the same URL.
+  await page.goto(origin + '/?layout-playback=' + Date.now() + '#/cases/2021-c2?section=henan-2021&time=2021-07-19T12%3A00%3A00Z');
   const speed = page.getByRole('combobox', {name:'播放速度'});
   const layout = count => page.locator('.map-layout button[data-count="' + count + '"]').click();
   const wait = (fn, arg, timeout = 7000) => page.waitForFunction(fn, arg, {timeout, polling:25});
@@ -97,7 +98,10 @@ async function checkLayoutPlayback(page) {
     const records = await page.evaluate(() => window.layoutFrames);
     const fourFrames = records.filter(f => f.count === 4 && f.aligned && f.rate === '4').slice(0,4);
     const average = (fourFrames.at(-1).at - fourFrames[0].at) / 3;
-    assert.ok(average < 350 && singleFrameMs / average > 1.45, '四图 4× 和单图 2× 的实测速度不符');
+    const durations = fourFrames.slice(1).map((f,i)=>Math.round(f.at - fourFrames[i].at));
+    assert.ok(average < 350 && singleFrameMs / average > 1.45,
+      '四图 4× 和单图 2× 的实测速度不符 ' +
+      JSON.stringify({ four:durations, single:Math.round(singleFrameMs), average:Math.round(average) }));
     return {fourFrameMs:Math.round(average), singleFrameMs:Math.round(singleFrameMs), retainedPrimaryRequests:primaryReads};
   } finally {
     current.release(); primary.release(); fourth.release();

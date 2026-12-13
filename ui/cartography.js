@@ -455,7 +455,8 @@ function graticule(f, b) {
   ctx.setLineDash([]);
 }
 function gridLabels(f, b) {
-  const { ctx, x, y, w, h } = f, inc = gridInterval(b);
+  const { ctx, x, y, w, h } = f;
+  const inc = gridInterval(b) * (w < 340 ? 2 : 1);
   ctx.fillStyle = 'rgba(232,243,247,.78)';
   ctx.font = mapFont('9px');
   for (let l = Math.ceil(b[0] / inc) * inc; l < b[2]; l += inc)

@@ -75,10 +75,15 @@ async function cached(key, ttl, loader, { stale = 0 } = {}) {
         at: Date.now(),
         value: loaded.value,
       };
-      await fs.mkdir(directory, { recursive: true });
       const temp = target + '.' + crypto.randomUUID() + '.tmp';
-      await fs.writeFile(temp, JSON.stringify(entry));
-      await fs.rename(temp, target);
+      try {
+        await fs.mkdir(directory, { recursive: true });
+        await fs.writeFile(temp, JSON.stringify(entry), { flag: 'wx' });
+        await fs.rename(temp, target);
+      } catch {
+        // A full or read-only cache must not turn a successful read into stale weather.
+        await fs.unlink(temp).catch(() => {});
+      }
       return entry.value;
     } catch (error) {
       if (

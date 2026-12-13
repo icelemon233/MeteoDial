@@ -1,9 +1,10 @@
 {
   "name": "meteodial",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "MeteoDial · 观象 — 全国区县预报、天气图与天气过程回放",
   "author": "Cinna",
   "main": "desktop/main.cjs",
+  "type": "module",
   "private": true,
   "scripts": {
     "start": "electron .",
@@ -41,6 +42,7 @@
       "server/**/*",
       "shared/levels.mjs",
       "shared/timeline.mjs",
+      "shared/outlook.mjs",
       "shared/products.mjs",
       "shared/satellite.mjs",
       "ui/**/*",
@@ -52,6 +54,9 @@
       "package.json",
       "assets/brand/app-icon-32.png",
       "assets/brand/app-icon-256.png",
+      "assets/brand/app-icon-dark-32.png",
+      "assets/brand/app-icon-dark-256.png",
+      "assets/brand/portrait.png",
       "assets/brand/manifest.json",
       "!**/node_modules/classic-level/prebuilds/{android-*,darwin-*,linux-*,win32-ia32}/**/*"
     ],

@@ -25,6 +25,9 @@ const qaPath = qaIndex < 0 ? process.env.GUANXIANG_PROFILE : process.argv[qaInde
 if (qaIndex >= 0 && (!qaPath || !path.isAbsolute(qaPath)))
   throw new Error('QA 资料必须使用绝对路径');
 app.setPath('userData', qaPath ? path.resolve(qaPath) : path.join(app.getPath('appData'), '观象'));
+// Never take focus, create a tray notification or request device location
+// in the explicitly selected, isolated screen-test profile.
+const hiddenTest = Boolean(qaPath && path.isAbsolute(qaPath) && process.argv.includes('--ui-qa-hidden'));
 const requestExit = process.argv.includes('--request-exit');
 let window,
   service,
@@ -36,21 +39,25 @@ let window,
 const iconFile = app.isPackaged
   ? path.join(process.resourcesPath, `app-icon-${app.getVersion()}.ico`)
   : path.join(__dirname, '../assets/icon.ico');
+function themedIcon() {
+  return nativeTheme.shouldUseDarkColors ? path.join(__dirname, 'app-dark.ico') : iconFile;
+}
 function overlay() {
   const dark = nativeTheme.shouldUseDarkColors;
   return {
-    color: dark ? '#16181b' : '#f4f4f0',
-    symbolColor: dark ? '#f2efea' : '#46332a',
+    color: dark ? '#142431' : '#ffffff',
+    symbolColor: dark ? '#eff8ff' : '#142f44',
     height: contract.titlebar.height,
   };
 }
 function restore() {
-  if (!window || window.isDestroyed()) return;
+  if (!window || window.isDestroyed() || hiddenTest) return;
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
 }
-async function enterTray() {
+async function enterTray(explicit = false) {
+  if (hiddenTest) return window.hide();
   if (!tray) {
     window.minimize();
     return;
@@ -58,7 +65,7 @@ async function enterTray() {
   if (confirming) return;
   confirming = true;
   try {
-    if (!settings.get().trayNotice) {
+    if (!explicit && !settings.get().trayNotice) {
       const { response } = await dialog.showMessageBox(window, {
         type: 'info',
         title: '进入托盘',
@@ -78,7 +85,7 @@ async function enterTray() {
 }
 function createTray() {
   try {
-    tray = new Tray(iconFile);
+    tray = new Tray(themedIcon());
     tray.setToolTip('MeteoDial · 观象');
     trayMenu = new TrayMenu({
       restoreFocus: () => tray?.focus(),
@@ -161,11 +168,11 @@ function createWindow() {
     minWidth: 830,
     minHeight: 620,
     show: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b1d20' : '#fffcf6',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#101b25' : '#f4f8fb',
     titleBarStyle: 'hidden',
     titleBarOverlay: overlay(),
     title: 'MeteoDial',
-    icon: iconFile,
+    icon: themedIcon(),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -179,7 +186,7 @@ function createWindow() {
     try {
       const u = new URL(url);
       if (
-        u.protocol === 'https:' &&
+        !hiddenTest && u.protocol === 'https:' &&
         allowed.some((d) => u.hostname === d || u.hostname.endsWith('.' + d))
       )
         void shell.openExternal(u.href);
@@ -203,7 +210,7 @@ function createWindow() {
     e.preventDefault();
     void enterTray().catch((error) => dialog.showErrorBox('无法隐藏窗口', error.message));
   });
-  window.once('ready-to-show', () => window.show());
+  if (!hiddenTest) window.once('ready-to-show', () => window.show());
   window.on('closed', () => {
     window = null;
   });
@@ -240,16 +247,21 @@ else {
         return updated;
       });
       handle('quit', () => app.quit());
-      handle('locate', locateWindows);
-      handle('hide', enterTray);
+      handle('locate', hiddenTest ? () => ({status:'unavailable'}) : locateWindows);
+      handle('hide', () => enterTray(true));
       nativeTheme.on('updated', () => {
-        if (window && !window.isDestroyed()) window.setTitleBarOverlay(overlay());
+        if (window && !window.isDestroyed()) {
+          window.setTitleBarOverlay(overlay());
+          window.setIcon(themedIcon());
+        }
+        if (tray && !tray.isDestroyed()) tray.setImage(themedIcon());
       });
       createWindow();
-      createTray();
+      if (!hiddenTest) createTray();
     })
     .catch((err) => {
-      dialog.showErrorBox('观象无法启动', err.message);
+      if (hiddenTest) console.error(err.message);
+      else dialog.showErrorBox('观象无法启动', err.message);
       app.quit();
     });
   app.on('window-all-closed', () => app.quit());

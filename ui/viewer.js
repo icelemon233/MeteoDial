@@ -19,7 +19,8 @@ import {
 import { drawMap, geoFromPointer, sample, legend, extentFor, nationalView, clampView, panView, prepareMapData, loadLand } from './cartography.js';
 import { automaticLayers, pressureLevels,heightLevels, liveGridUrl, sourceName, actualLevel, forecastRun } from './levels.js';
 import archiveBounds from '../assets/data/archive-domain.json' with { type: 'json' };
-import { forecastTimes, forecastFrame, frameStops, nearestFrame, playbackRates } from '../shared/timeline.mjs';
+import { forecastTimes, forecastFrame, frameStops, nearestFrame } from '../shared/timeline.mjs';
+import { mapWorkspace, bindWorkspace, fillComparison } from './map-workspace.js';
 import { drawTimeRuler } from './time-ruler.js';
 import { bindPreferenceSelect } from './shell.js';
 import { playbackClock } from './playback-clock.js';
@@ -162,7 +163,7 @@ function panelHtml(index, available) {
   const choices = available ? options(available) : Object.entries(liveGroups)
     .map(([name, keys]) => `<optgroup label="${name}">${options(keys)}</optgroup>`).join('');
   const name = '第' + (index + 1) + '图';
-  return `<section class="map-panel no-frame" aria-label="${name}"><div class="map-panel-head"><label><span class="sr">${name}图层</span><select class="layer-select">${choices}</select></label><span class="kind"></span></div><div class="map-body" tabindex="0" role="group" aria-label="${name}天气图，点选或方向键读取位置，Shift 加方向键平移"><canvas class="current" aria-hidden="true"></canvas><canvas aria-hidden="true"></canvas><div class="map-message"></div></div><div class="map-footer"><span class="map-source"></span><span class="color-scale"></span></div><div class="point-read"></div></section>`;
+  return `<section class="map-panel no-frame" aria-label="${name}"><div class="map-panel-head"><label><span class="sr">${name}图层</span><select class="layer-select">${choices}</select></label><span class="kind"></span></div><div class="map-viewport"><div class="map-body" tabindex="0" role="group" aria-label="${name}天气图，点选或方向键读取位置，Shift 加方向键平移"><canvas class="current" aria-hidden="true"></canvas><canvas aria-hidden="true"></canvas><div class="map-message"></div></div></div><div class="map-footer"><span class="map-source"></span><span class="color-scale"></span></div><div class="point-read"></div></section>`;
 }
 const guides = {
   wind850: '850 hPa 风场显示低层气流。沿箭头向上游回看，可以追踪空气来自哪里。',
@@ -209,42 +210,56 @@ function guideFor(layer) {
   if (layer.startsWith('moisture')) return guides.moisture700;
   return '';
 }
-export async function showMaps({ main, ctx, place, params }, c) {
+export async function showMaps({ main, ctx, place, params, views, weather }, c) {
+  main.classList.add('map-page');
+  const snapshot = (c ? views.cases.get(c.id) : views.maps) || {};
+  const restoring = views.returning || (!params.has('time') && !params.has('evidence'));
+  const kept = restoring ? snapshot : {};
+  const modeTimes = { ...kept.modeTimes };
   const lesson = c?.event ? caseLesson(c) : null;
   const available = c?.layers;
   const defaults = c?.defaults || ['autoUpper', 'autoTransport','autoMoisture','temp2'];
   const choices = [...new Set([...defaults, ...(available || ['temp2', 'pressure'])])];
-  const layers = Array.from({ length: 4 }, (_, i) => choices[i % choices.length]);
-  const forecastLayers = layers.slice(),
-    observationLayers = ['radar-chinaall', 'radar-huabei', 'radar-huadong', 'radar-huanan'];
-  let satRegion = 'local',
+  const layers = kept.layers?.slice() || Array.from({ length: 4 }, (_, i) => choices[i % choices.length]);
+  const forecastLayers = kept.forecastLayers?.slice() || layers.slice(),
+    observationLayers = kept.observationLayers?.slice() || ['radar-chinaall', 'radar-huabei', 'radar-huadong', 'radar-huanan'];
+  let satRegion = kept.satRegion || 'local',
     terrainOn = false,
     caseStorms = null;
 
-  const chosenPanels=new Set();
+  // Manual comparison choices belong to a product group, not to a panel number globally.
+  const manual = {
+    forecast: new Set(kept.manual?.forecast || []),
+    observation: new Set(kept.manual?.observation || []),
+  };
+  let chosenPanels = manual.forecast;
   let frames = c ? timesFor(c) : [],
     index = c ? Math.floor(c.leads?.length / 2 || 0) : 0;
   if (c?.atlas) index=nearestFrame(frames,Date.parse(c.atlas.focus));
+  if (c && !c.atlas) {
+    const focus = Date.parse(c.event?.map?.focus + 'T12:00:00+08:00');
+    if (Number.isFinite(focus) && focus >= frames[0] && focus <= frames.at(-1))
+      index = nearestFrame(frames, focus);
+  }
   const timeParam=params.get('time');
-  const requestedTime = Date.parse(c?.atlas && /^\d{4}-\d\d-\d\d$/.test(timeParam)?timeParam+'T00:00:00+08:00':timeParam);
+  const requestedTime = kept.time ?? Date.parse(c?.atlas && /^\d{4}-\d\d-\d\d$/.test(timeParam)?timeParam+'T00:00:00+08:00':timeParam);
   if (c && Number.isFinite(requestedTime)) index = nearestFrame(frames, requestedTime);
-  const cycle = c ? null : forecastRun().then(value => ({value}), error => ({error}));
+  let cycle = c ? null : forecastRun().then(value => ({value}), error => ({error}));
   if (c) {
     // Begin the real first archived field before laying out controls or text.
     const firstLayer = layers[0];
-    void caseFrame(c, firstLayer, frames[index]).then(data => {
+    void caseFrame(c, firstLayer, frames[index], null, kept.cursor || c.point).then(data => {
       if (ctx.active && layers[0] === firstLayer) return prepareMapData(data, {zonal:firstLayer === 'zonal'});
     }).catch(() => {});
   }
   let run, cycleError,
     revision = 0,
     playing = false,
-    autoStart = !params.has('time') && !matchMedia('(prefers-reduced-motion: reduce)').matches,
-    timePinned = params.has('time'),
+    timePinned = kept.pinned ?? params.has('time'),
     playSession = 0,
-    showGuide = c?.id !== 'bohai22',
+    showGuide = snapshot.guide ?? (c?.id !== 'bohai22'),
     point = c?.point || [place[5], place[4]],
-    cursor = null;
+    cursor = kept.cursor?.slice() || null;
   let forecastFrames = [],
     modeRevision = 0,
     observing = false, observationError = null, delayedProducts = new Map(),
@@ -256,7 +271,7 @@ export async function showMaps({ main, ctx, place, params }, c) {
   let quickVisible = false, nextPreviewAt = 0, frameLoad = null;
   let shownTime = null, loadingTimer = 0, selectedReading=0,chartReference=null,chartRequest=0;
   const originalBox = nationalView;
-  let bbox = [...originalBox], items = {}, forecast = null, requestedComparison = false;
+  let bbox = kept.bbox?.slice() || [...originalBox], items = {}, forecast = null, requestedComparison = false;
   let viewRevision = 0, redrawFrame = 0;
   void loadLand().catch(() => {});
   const panels = [];
@@ -269,6 +284,7 @@ export async function showMaps({ main, ctx, place, params }, c) {
   const satelliteParams = (k) =>
     new URLSearchParams({ channel: k, region: satRegion, lon: point[0], lat: point[1] });
   function activateGroup(observe) {
+    chosenPanels = observe ? manual.observation : manual.forecast;
     const selected = observe ? observationLayers : forecastLayers;
     for (let i = 0; i < layers.length; i++) {
       layers[i] = selected[i];
@@ -295,12 +311,12 @@ export async function showMaps({ main, ctx, place, params }, c) {
     viewRevision++;
   }
   const sections=c?.sections ? '<nav class="event-sections" aria-label="事件分析视角">'+c.sections.map(s=>'<a href="'+escape(s.href)+'"'+(s.active?' aria-current="page"':'')+'>'+escape(s.label)+'</a>').join('')+'</nav>' : '';
-  const layouts = [[1, '单图'], [2, '双图'], [4, '四图']];
-  main.innerHTML = `${sections}<div class="page-head map-heading"><div class="seg map-layout" role="group" aria-label="地图布局">${layouts.map(([n, text]) => `<button data-count="${n}" aria-pressed="${n === 1}" class="${n === 1 ? 'on' : ''}">${text}</button>`).join('')}</div>${c ? '<span class="subtitle">' + escape(caseDate(c, frames)) + '</span>' : ''}<button class="btn guide-switch" aria-pressed="${showGuide}">${icon('eye', 16)}读图标注<span class="switch ${showGuide ? 'on' : ''}"></span></button></div>
-    <div class="map-toolbar"><span class="atlas-region">${icon('globe', 16)}${escape(c?.area || '全国')}</span><span id="frame-time"></span>${c ? '' : '<div class="seg mode-tabs" role="group" aria-label="时次类型"><button data-mode="forecast" class="on" aria-pressed="true">预报时次</button><button data-mode="observation" aria-pressed="false">观测回放</button></div>'}<div class="zoom"><button aria-label="缩小地图">${icon('minus', 15)}</button><button aria-label="放大地图">${icon('plus', 15)}</button><button aria-label="还原全国地图范围">${icon('focus', 15)}</button></div></div>
-    <div class="map-grid" data-count="1"></div>
-    <div class="timeline panel"><button id="play" aria-label="播放时间轴" aria-pressed="false">${icon('play', 17)}</button><button class="iconbtn" id="prev-frame" aria-label="上一时次">${icon('left', 16)}</button><div class="timeline-track"><input id="frame-slider" type="range" aria-label="地图有效时刻" min="0" max="0" value="0"><span class="time-preview" aria-hidden="true"></span><div class="time-ruler" id="time-ticks" aria-hidden="true"></div></div><button class="iconbtn" id="next-frame" aria-label="下一时次">${icon('right', 16)}</button><select id="playback-rate" aria-label="播放速度" title="播放速度">${playbackRates.map(rate => '<option value="' + rate + '">' + rate + '×</option>').join('')}</select></div>
-    <div id="reading"></div>`;
+  main.innerHTML = mapWorkspace({
+    event: Boolean(c), sections, region: c?.area || '全国',
+    period: c ? caseDate(c, frames) : '', guide: showGuide,
+  });
+  const stage = $('.map-stage',main);
+  stage.dataset.mode = c ? 'archive' : 'forecast';
   const intro = document.createElement('section');
   intro.className = 'case-lesson panel';
   if (lesson) {
@@ -322,7 +338,27 @@ export async function showMaps({ main, ctx, place, params }, c) {
       b.onclick = () => void applyEvidence(i);
       row.append(b);
     });
-    $('.map-heading', main).before(intro);
+    stage.after(intro);
+    const lessonButton = document.createElement('button');
+    lessonButton.className = 'btn lesson-open';
+    lessonButton.innerHTML = icon('book',15)+'解读';
+    lessonButton.onclick = () => {
+      pauseAtCurrent();
+      intro.scrollIntoView({block:'start'});
+      intro.querySelector('button')?.focus({preventScroll:true});
+    };
+    $('.guide-switch',main).before(lessonButton);
+  }
+  function showExplanation(text) {
+    let note = $('.evidence-note', stage);
+    if (!note) {
+      note = document.createElement('div');
+      note.className = 'evidence-note';
+      note.innerHTML = '<span role="status"></span><button class="iconbtn" aria-label="收起说明">'+icon('close',15)+'</button>';
+      $('button',note).onclick=()=>note.remove();
+      $('.plot-space',stage).before(note);
+    }
+    $('span',note).textContent = text;
   }
   async function applyEvidence(i) {
     const step = lesson?.steps[i];
@@ -337,6 +373,8 @@ export async function showMaps({ main, ctx, place, params }, c) {
       return;
     }
     stop();
+    $('.evidence-note',stage)?.remove();
+    main.scrollTop = 0;
     timePinned = true;
     const selected = ++modeRevision;
     for (const b of intro.querySelectorAll('button'))
@@ -384,15 +422,30 @@ export async function showMaps({ main, ctx, place, params }, c) {
     await refresh(index);
     if (!ctx.active || modeRevision !== selected) return;
     if (step.profile) profileButton.click();
+    else if (caption.textContent) showExplanation(caption.textContent);
   }
   const grid = $('.map-grid', main);
   const frameTime = $('#frame-time', main);
+  const nearest = document.createElement('span');
+  nearest.className = 'nearest-time';
+  nearest.hidden = true;
+  frameTime.after(nearest);
+  function showAlignment(t) {
+    nearest.hidden = !Number.isFinite(requestedTime) || requestedTime === t ||
+      observing || !params.has('time') || t !== frames[nearestFrame(frames, requestedTime)];
+    if (!nearest.hidden) {
+      nearest.textContent = '就近时次';
+      nearest.title = '请求 ' + validText(requestedTime) + '，最近可用时次为 ' + validText(t) + '（北京时）';
+      nearest.setAttribute('aria-label', nearest.title);
+    }
+  }
   const regionPick = document.createElement('select');
   regionPick.hidden = true;
   regionPick.className = 'sat-region';
   regionPick.setAttribute('aria-label', '卫星云图区域');
   for (const [key, r] of Object.entries(satelliteRegions))
     regionPick.add(new Option(key === 'local' ? '所在地 · ' + place[1] : r.name, key));
+  regionPick.value = satRegion;
   frameTime.after(regionPick);
   regionPick.onchange = () => {
     satRegion = regionPick.value;
@@ -410,6 +463,7 @@ export async function showMaps({ main, ctx, place, params }, c) {
     terrainButton.classList.toggle('on', value);
     terrainButton.title = '海拔 200、500、1,000、2,000、4,000 米';
   }
+  terrain(!!kept.terrain);
   terrainButton.onclick = () => {
     terrain(!terrainOn);
     repaint();
@@ -491,12 +545,15 @@ export async function showMaps({ main, ctx, place, params }, c) {
     for (const panel of panels)
       for (const animation of $('canvas.current', panel).getAnimations()) animation.updatePlaybackRate(rate);
   } });
-  const cancelAutoStart = (event) => { if (!speed.contains(event.target)) autoStart = false; };
-  timeline.addEventListener('pointerdown', cancelAutoStart, { signal: ctx.signal });
-  timeline.addEventListener('keydown', cancelAutoStart, { signal: ctx.signal });
+  let plotObserver;
+  const syncWorkspace = bindWorkspace({
+    main, ctx, archive: available, groups: liveGroups, pause: () => { if (playing) pauseAtCurrent(); },
+    choose: key => chooseLayer(0,key), panelList: panels, keys: visibleLayers,
+  });
   function setPanels(count) {
     while (panels.length > count) {
       const panel = panels.pop();
+      plotObserver?.unobserve($('.map-body',panel));
       for (const fade of $('canvas.current', panel).getAnimations()) fade.cancel();
       panel.remove();
       delete items[panels.length];
@@ -505,17 +562,20 @@ export async function showMaps({ main, ctx, place, params }, c) {
       const i = panels.length;
       grid.insertAdjacentHTML('beforeend', panelHtml(i, available));
       const panel = grid.lastElementChild;
+      plotObserver?.observe($('.map-body',panel));
       panels.push(panel);
       reflectLayer(panel,layers[i]);
     }
     grid.dataset.count = count;
+    stage.dataset.count = count;
+    syncWorkspace();
     for (const btn of $$('.map-layout button', main)) {
       const selected = Number(btn.dataset.count) === count;
       btn.classList.toggle('on', selected);
       btn.setAttribute('aria-pressed', String(selected));
     }
   }
-  setPanels(c?.atlas ? 4 : 1);
+  setPanels(kept.count || 1);
   function referenceKey(t) {return t+'/'+gridIndex(liveDomain,...(cursor||point));}
   async function chartPressure(t){
     if(!Number.isFinite(t)||t%HOUR||Date.now()-t>6*24*HOUR)return null;
@@ -574,7 +634,14 @@ export async function showMaps({ main, ctx, place, params }, c) {
         if (!chosenPanels.has(i)) layers[i]=peers.find(key=>!layers.slice(0,i).includes(key));
       }
     }
-    if (!c && observing) for (let i = 0; i < count; i++) observationLayers[i] = layers[i];
+    if (count > panels.length) {
+      const pool = c ? choices : observing ? observationLayers : choices;
+      fillComparison(layers, panels.length, count, pool, chosenPanels);
+    }
+    if (!c) {
+      const group = observing ? observationLayers : forecastLayers;
+      for (let i = 0; i < count; i++) group[i] = layers[i];
+    }
     setPanels(Number(btn.dataset.count));
     if (observing && before !== observationSource()) void setMode(hasObservation());
     else if (playing && activeStep) {
@@ -584,12 +651,16 @@ export async function showMaps({ main, ctx, place, params }, c) {
       fillJoiningPanels();
     } else void refreshView();
   };
-  grid.onchange = (e) => {
+  grid.onchange = e => {
     if (!e.target.matches('.layer-select,.cma-product-select')) return;
     const i = panels.indexOf(e.target.closest('.map-panel'));
+    chooseLayer(i, cmaDefaults[e.target.value] || e.target.value);
+  };
+  function chooseLayer(i, key) {
+    if (i < 0 || layers[i] === key) return;
     const before = observationSource();
+    $('.evidence-note',stage)?.remove();
     chosenPanels.add(i);
-    const key = cmaDefaults[e.target.value] || e.target.value;
     if (c) {
       layers[i] = key;
       reflectLayer(panels[i], key);
@@ -597,6 +668,7 @@ export async function showMaps({ main, ctx, place, params }, c) {
         bbox = [25, 14, 166, 74];
         repaint();
       }
+      syncWorkspace();
       void refreshView();
       return;
     }
@@ -607,11 +679,12 @@ export async function showMaps({ main, ctx, place, params }, c) {
       layers[i] = key;
       reflectLayer(panels[i], key);
     }
+    syncWorkspace();
     if (observe !== observing || (observe && before !== observationSource())) {
       chooseArea();
       void setMode(observe);
     } else void refreshView();
-  };
+  }
   function modelFrameType(init, valid) {
     if (Date.parse(init) === valid) return valid < Date.parse(run) ? '历史模式分析' : '起报分析';
     return valid < Date.now() ? '过去预报回放' : '模式预报';
@@ -649,7 +722,8 @@ export async function showMaps({ main, ctx, place, params }, c) {
     stops = frameStops(frames);
     hoverFrame = null;
     slider.max = String(stops.at(-1) || 0);
-    slider.disabled = !frames.length;
+    slider.disabled = frames.length < 2;
+    if (!frames.length) jumps.hidden = true;
     if (!frames.length) {
       for (const id of ['#play','#prev-frame','#next-frame']) $(id, timeline).disabled = true;
       preview.textContent = '';
@@ -662,7 +736,13 @@ export async function showMaps({ main, ctx, place, params }, c) {
   async function setMode(observe,latest=false) {
     clearSeekStatus();
     const modeVersion = ++modeRevision;
-    const requested = frames[index] ?? shownTime ?? (Number.isFinite(requestedTime) ? requestedTime : Date.now());
+    let requested = frames[index] ?? shownTime ?? (Number.isFinite(requestedTime) ? requestedTime : Date.now());
+    if (observe !== observing) {
+      if (frames.length) modeTimes[observing ? 'observation' : 'forecast'] = { time: requested, pinned: timePinned };
+      const previous = modeTimes[observe ? 'observation' : 'forecast'];
+      timePinned = previous?.pinned ?? false;
+      requested = previous?.time ?? Date.now();
+    }
     const source = observe ? observationSource() : null;
     if (refreshTimes) refreshTimes.hidden = !observe;
     const wasObserving=observing;
@@ -677,13 +757,18 @@ export async function showMaps({ main, ctx, place, params }, c) {
     index = frames.length ? nearestFrame(frames, requested) : 0;
     shownTime = null;
     frameTime.textContent = '';
+    nearest.hidden = true;
     modelMeta.textContent = '';
+    profileButton.disabled = true;
+    profileButton.hidden = observe;
     jumps.hidden = true;
     panels.forEach((p, i) => {
       clearPanel(p, i);
       p.classList.remove('has-basemap');
     });
     observing = observe;
+    stage.dataset.mode = observe ? 'observation' : 'forecast';
+    syncWorkspace();
     joint.title=observe?'对照同一分析时次的地面和等压面原图':'并排查看环流形势、输送层风、湿度和近地气温';
     for (const el of $$('.mode-tabs button')) {
       const selected = (el.dataset.mode === 'observation') === observe;
@@ -742,9 +827,10 @@ export async function showMaps({ main, ctx, place, params }, c) {
     const g = Object.values(items).find((o) => o?.layer === 'temp2');
     if (!c && g && !requestedComparison) {
       requestedComparison = true;
-      void get('/api/forecast?id=' + place[0], ctx.signal).then(d => {
+      const current = weather.snapshot().data;
+      void (current ? Promise.resolve(current) : get('/api/forecast?id=' + place[0], ctx.signal)).then(d => {
         if (ctx.active) { forecast = d; renderReading(); }
-      }).catch(() => {});
+      }).catch(() => { requestedComparison = false; });
     }
     if (!c && g && forecast) {
       const rows = forecast.daily.flatMap((d) => d.rows),
@@ -925,7 +1011,7 @@ export async function showMaps({ main, ctx, place, params }, c) {
                 : g?.layer?.startsWith('div')
                   ? '正值表示辐散，负值表示辐合。点击地图可读数。'
                   : g?.values
-                    ? '点击地图读取格点值'
+                    ? ''
                     : '';
         return;
       }
@@ -938,14 +1024,15 @@ export async function showMaps({ main, ctx, place, params }, c) {
     });
   }
   function mapOptions(i) {
+    const compact = panels.length > 1 && $('.map-body',panels[i]).clientWidth < 435;
     return {
       bbox,
       terrain: terrainOn,
       storms: layers[i] === 'heightWide500' ? caseStorms : null,
       point: cursor || point,
       tag: cursor ? '选点' : showGuide ? c?.tag || place[3] : '',
-      annotation: showGuide ? c?.annotation : null,
-      cities: showGuide,
+      annotation: showGuide && !compact ? c?.annotation : null,
+      cities: showGuide && !compact,
       zonal: layers[i] === 'zonal',
     };
   }
@@ -972,8 +1059,11 @@ export async function showMaps({ main, ctx, place, params }, c) {
     previousSize = size;
     if (changed) repaint();
   };
-  const observer = new ResizeObserver(resizePlots);
+  const observer = plotObserver = new ResizeObserver(resizePlots);
   observer.observe(grid, { box: 'device-pixel-content-box' });
+  // Source text and point readouts can change the available height even if
+  // the outer grid remains unchanged, especially in a compact four-panel view.
+  for (const p of panels) observer.observe($('.map-body',p));
   const rulerObserver = new ResizeObserver(([entry]) => {
     rulerWidth = entry.contentRect.width;
     paintTicks();
@@ -989,6 +1079,20 @@ export async function showMaps({ main, ctx, place, params }, c) {
       }, 60000);
   window.addEventListener('resize', resizePlots, { signal: ctx.signal });
   ctx.onClose(() => {
+    const time = frames[index] ?? shownTime;
+    if (Number.isFinite(time)) {
+      const mode = observing ? 'observation' : 'forecast';
+      modeTimes[mode] = { time, pinned: timePinned };
+      const session = {
+        time: c || timePinned ? time : undefined, pinned: timePinned, modeTimes, observing,
+        layers: layers.slice(), forecastLayers, observationLayers,
+        manual: { forecast:[...manual.forecast], observation:[...manual.observation] },
+        count: panels.length, terrain: terrainOn, satRegion, guide: showGuide,
+        cursor: cursor?.slice(), bbox: bbox.slice(),
+      };
+      if (c) views.cases.set(c.id, session);
+      else views.maps = session;
+    }
     discardScrub();
     frameLoad?.abort();
     clearSeekStatus();
@@ -1030,7 +1134,11 @@ export async function showMaps({ main, ctx, place, params }, c) {
       (data.product !== layer || Date.parse(data.valid) !== time || !data.externalImage)
     )
       throw Error('原图的产品或时次与选项不符');
-    if (isObservation(layer) && Date.parse(data.valid) !== time) throw Error('观测有效时刻与所选帧不一致');
+    if (Date.parse(data.valid) !== time) throw Error('资料有效时刻与所选帧不一致');
+    if (!isObservation(layer)) {
+      const frame = forecastFrame(modelRun,time);
+      if (!frame || Date.parse(data.run) !== Date.parse(frame.run)) throw Error('模式起报时间与所选批次不一致');
+    }
     if (isSatellite(layer) && data.channel !== satelliteChannels[layer].code)
       throw Error('卫星通道与所选产品不一致');
     return data;
@@ -1071,14 +1179,17 @@ export async function showMaps({ main, ctx, place, params }, c) {
     area.setAttribute('aria-label', panel.getAttribute('aria-label') + (data.externalImage
       ? '原始观测图像'
       : layer === 'zonal' ? '纬向平均气压，点选纬度' : '天气图，点选或方向键读取位置，Shift 加方向键平移'));
-    $('.kind', panel).textContent =
-      !c && !observing && data.run ? modelFrameType(data.run, Date.parse(data.valid)) : data.type || '预报';
+    const productType = !c && !observing && data.run
+      ? modelFrameType(data.run, Date.parse(data.valid)) : data.type || '预报';
+    const compactLevel = panels.length > 1 && data.autoRole && !c;
+    $('.kind', panel).textContent = compactLevel ? actualLevel(data, layerNames) : productType;
     $('.kind',panel).title=pressureGuide(data.layer)||'';
     const valid = data.intervalStart&&data.intervalEnd ? validText(data.intervalStart)+' — '+validText(data.intervalEnd)
       : data.period || (data.type === '卫星日合成' ? data.valid + ' UTC' : validText(data.valid));
     const src = $('.map-source', panel);
-    const level = data.autoRole ? actualLevel(data, layerNames) + ' · ' : '';
-    src.textContent = level + sourceName(data) + ' · ' + valid + (data.type === '卫星日合成' ? ' · 黑区为缺测' : '');
+    const level = data.autoRole && !compactLevel ? actualLevel(data, layerNames) + ' · ' :
+      (panels.length === 1 && !data.externalImage ? (layerNames[layer] || '') + ' · ' : '');
+    src.textContent = level + (c && panels.length === 1 && data.type ? data.type + ' · ' : '') + sourceName(data) + ' · ' + valid + (data.type === '卫星日合成' ? ' · 黑区为缺测' : '');
     src.title = data.run ? [
       data.channel, '起报 ' + validText(data.run), '有效 ' + valid,
       data.resolution && '原始网格 ' + data.resolution,
@@ -1147,6 +1258,7 @@ export async function showMaps({ main, ctx, place, params }, c) {
     else start();
   }
   function showPending(choices, text) {
+    syncWorkspace();
     for (const [i, panel] of panels.entries()) {
       if (panel.dataset.layer !== choices[i]) {
         clearPanel(panel, i);
@@ -1233,7 +1345,15 @@ export async function showMaps({ main, ctx, place, params }, c) {
     profileButton.disabled=!Number.isFinite(time)||time%HOUR!==0;
     profileButton.title=profileButton.disabled?'该观测图为非整点时次，可切至整点图查看对应廓线':'查看选点的气温、湿球温度与雨雪层结';
     if (shownTime !== time) {
-      frameTime.textContent = frameLabel(time) + ' · 北京时间';
+      showAlignment(time);
+      frameTime.textContent = frameLabel(time) + ' · 北京时';
+      for (const a of $$('.event-sections a',main)) {
+        if (a.getAttribute('aria-current') === 'page') continue;
+        const [base, raw] = a.hash.split('?');
+        const next = new URLSearchParams(raw);
+        next.set('time',new Date(time).toISOString());
+        a.href = base + '?' + next;
+      }
       if(c?.atlas)markReading(main,time);
     }
     if (!c && !observing && run) {
@@ -1249,6 +1369,7 @@ export async function showMaps({ main, ctx, place, params }, c) {
         f.lead +
         ' h';
     }
+    profileButton.hidden = observing;
     if (observing) profileButton.disabled = true;
     shownTime = time;
     readChartPressure(time);
@@ -1371,15 +1492,15 @@ export async function showMaps({ main, ctx, place, params }, c) {
         const message = $('.map-message', panels[0]);
         message.className = 'map-message show';
         message.innerHTML = '<span>' + escape(cycleError.message) + '</span><button class="btn retry">重试</button><a href="#/cases" class="btn">打开离线案例</a>';
-        $('.retry', message).onclick = () => location.reload();
+        $('.retry', message).onclick = () => void loadForecastCycle(true);
       }
       return;
     }
-    const resume = playing || autoStart, seq = ++playSession;
+    const resume = playing, seq = ++playSession;
     resetPlayback();
     const hasData = await refresh();
     if (!ctx.active || seq !== playSession || hasData === undefined) return;
-    if (resume && (playing || (autoStart && hasData))) void startPlayback(clock.wait());
+    if (resume && playing && hasData) void startPlayback(clock.wait());
     else if (!hasData) stop();
   }
   function resetPlayback() {
@@ -1397,7 +1518,6 @@ export async function showMaps({ main, ctx, place, params }, c) {
         for (const fade of $('canvas.current', panel).getAnimations()) fade.cancel();
     }
     resetPlayback();
-    autoStart = false;
     playing = false;
     playSession++;
     if (!ctx.active) return;
@@ -1411,7 +1531,6 @@ export async function showMaps({ main, ctx, place, params }, c) {
     clearSeekStatus();
     if (frames.length < 2) { stop(); return; }
     playing = true;
-    autoStart = false;
     const seq = ++playSession, btn = $('#play');
     btn.innerHTML = icon('pause', 17);
     btn.setAttribute('aria-label', '暂停时间轴');
@@ -1492,11 +1611,13 @@ export async function showMaps({ main, ctx, place, params }, c) {
     else if (quickVisible) repaint();
   }
   function seek(target, coalesce) {
+    if (!ctx.active || !frames.length || !Number.isInteger(target) || target < 0 || target >= frames.length) return;
     if (timePinned && !playing && target === index) {
       controls(index);
       return;
     }
-    if (playing || autoStart || !timePinned) stop();
+    $('.evidence-note',stage)?.remove();
+    if (playing || !timePinned) stop();
     timePinned = true;
     modeRevision++;
     index = target;
@@ -1515,9 +1636,13 @@ export async function showMaps({ main, ctx, place, params }, c) {
     stop();
     if (panels.some(panel => !panel.dataset.layer && !$('.map-retry', panel))) void refresh();
   }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && playing) pauseAtCurrent();
+  }, { signal: ctx.signal });
   $('#play').onclick = () => {
     if (playing) { pauseAtCurrent(); return; }
     timePinned = false;
+    $('.evidence-note',stage)?.remove();
     modeRevision++;
     void startPlayback();
   };
@@ -1572,11 +1697,13 @@ export async function showMaps({ main, ctx, place, params }, c) {
   zb[0].onclick = () => zoom(1.25);
   zb[1].onclick = () => zoom(0.8);
   zb[2].onclick = () => {
-    bbox = originalBox.slice();
+    if (!c && observing) chooseArea();
+    else bbox = originalBox.slice();
     cursor = null;
     readPoint();
   };
   function readPoint() {
+    if (!ctx.active) return;
     if(c?.atlas&&shownTime!==null)markReading(main,shownTime);
     readChartPressure(shownTime);
     const reload = (!c||c.atlas) && visibleLayers().some((id, i) => {
@@ -1659,8 +1786,12 @@ export async function showMaps({ main, ctx, place, params }, c) {
     readPoint();
   };
 
-  if (!c) {
-    showPending(visibleLayers(), '读取预报时次…');
+  async function loadForecastCycle(retry = false) {
+    if (retry) {
+      cycleError = null;
+      cycle = forecastRun().then(value => ({value}), error => ({error}));
+    }
+    if (!observing) showPending(visibleLayers(), '读取预报时次…');
     const outcome = await cycle;
     if (!ctx.active) return;
     if (outcome.error) {
@@ -1675,9 +1806,18 @@ export async function showMaps({ main, ctx, place, params }, c) {
       index = nearestFrame(frames, Number.isFinite(requestedTime) ? requestedTime : Date.now());
       updateTicks();
     }
-    if (observing) return;
+    if (!observing) await refreshView();
   }
-  const evidenceParam = params.get('evidence');
+  if (!c) {
+    if (kept.observing) {
+      activateGroup(true);
+      chooseArea();
+      if (kept.bbox) bbox = kept.bbox.slice();
+      void setMode(true);
+    }
+    return loadForecastCycle();
+  }
+  const evidenceParam = views.returning ? null : params.get('evidence');
   const initialFrame =
     lesson && evidenceParam !== null && /^\d+$/.test(evidenceParam) && lesson.steps[Number(evidenceParam)]
       ? applyEvidence(Number(evidenceParam))

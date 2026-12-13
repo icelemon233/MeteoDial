@@ -1,19 +1,19 @@
 :root {
   color-scheme: light;
   --surface: #fff;
-  --ink: #46332a;
-  --hover: #e8e7e2;
-  --line: #e4e2dd;
-  --focus: #27677e;
+  --ink: #142f44;
+  --hover: #e9f3fa;
+  --line: #d9e4ec;
+  --focus: #08708b;
   font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --surface: #24272b;
-  --ink: #f2efea;
-  --hover: #30343a;
-  --line: #3b4147;
-  --focus: #bdeaf7;
+  --surface: #192936;
+  --ink: #eff8ff;
+  --hover: #253e50;
+  --line: #314554;
+  --focus: #83d8ef;
 }
 :root[data-high-contrast='true'] {
   --surface: Canvas;

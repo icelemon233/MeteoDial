@@ -10,11 +10,20 @@ The Electron main process starts the data service on a loopback port. The render
 | `npm run service` | Start just the web interface and data service |
 | `npm run build:app` | Build an unpacked Windows x64 application |
 | `npm run package` or `npm run dist` | Build the native installer in `installers/` |
-| `node scripts/check-desktop.cjs` | Open an isolated desktop window and exercise search, forecasts and case playback |
+| `node scripts/check-archive.mjs` | Verify default comparison fields, point readings and profiles at every archived event focus time offline |
+| `node scripts/check-desktop.cjs` | Exercise the hidden desktop app with a temporary profile, including search, forecasts, case playback and archived tracks |
 
 `PORT` sets the standalone service port. `GUANXIANG_CACHE` sets its cache directory. `GUANXIANG_DATA_SERVICE` can point the desktop app to a shared HTTPS data service. The interface and bundled cases still load locally. When proxying to the service, use its listening loopback host and port as the upstream `Host`.
 
 The packaging scripts accept `INNOSETUP_ISCC` for Inno Setup 7.1.0 and `CINNA_ZIG` for Zig 0.15.2. Set `GUANXIANG_TEST_EXE` to run the desktop check against a built executable. The existing `GUANXIANG_` environment variables and Windows application ID also work with MeteoDial. [Windows identity and upgrades](./cinna-windows.md)
+
+## The home screen and time
+
+The home screen and detailed forecast share a weather session for the selected place. Station and forecast requests refresh independently. A new selection cancels the previous session. When a window resumes, the forecast is sliced at the current hour and daily totals use Beijing dates. Overlapping precipitation windows are counted only once. Missing intervals have no inferred amount.
+
+A map opens paused. Forecast and observation controls remember their own selection while the window is open. The map's selected time and the original source time remain separate from the loading target. The typhoon timeline uses actual fix intervals. Returning to an archived event keeps the selected layer, point and view for that session.
+
+The repository includes both approved icon sets. `npm run assets` verifies the PNG and ICO checksums and regenerates the application manifest offline. The optional design-time tools `scripts/cinna-icons.mjs --from <light-dir> <dark-dir>` and `scripts/import-symbols.mjs <asset-dir>` update the approved assets when run with Node.js. The installed app does not contact the asset repository.
 
 ## Weather maps and case sources
 

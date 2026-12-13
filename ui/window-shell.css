@@ -1,4 +1,4 @@
-/* Generated from desktop/window-shell.json by pnpm assets. */
+/* Window geometry shared with desktop/window-shell.json. */
 :root {
   --titlebar-height: 44px;
   --caption-button-width: 46px;
@@ -8,23 +8,9 @@
   --titlebar-icon-size: 24px;
   --titlebar-icon-inset: 16px;
   --titlebar-name-gap: 8px;
-  --titlebar-name-size: 14px;
-  --sidebar-width: 224px;
-  --sidebar-compact-width: 56px;
-  --nav-height: 40px;
-  --nav-gap: 4px;
-  --nav-icon-size: 18px;
-  --nav-icon-width: 40px;
-  --nav-inset: 8px;
-  --nav-top: 4px;
-  --sidebar-footer-inset: 8px;
-  --sidebar-footer-height: 40px;
-  --sidebar-footer-gap: 8px;
-  --sidebar-settings-width: 164px;
-  --sidebar-settings-collapsed: 40px;
-  --sidebar-pin-size: 36px;
-  --toolbar-height: 48px;
-  --toolbar-padding: 24px;
+  --titlebar-name-size: 15px;
+  --toolbar-height: 34px;
+  --toolbar-padding: 16px;
   --business-status-size: 12px;
   --business-status-dot-size: 4px;
   --business-status-gap: 6px;
@@ -32,10 +18,10 @@
   --text-body: 14px;
   --text-caption: 12px;
   --text-group: 16px;
-  --text-title: 20px;
+  --text-title: 14px;
   --control-height: 36px;
-  --radius-control: 8px;
-  --radius-panel: 12px;
+  --radius-control: 10px;
+  --radius-panel: 18px;
   --menu-item-height: 36px;
   --menu-inset: 4px;
   --menu-radius: 12px;
@@ -61,9 +47,7 @@
   --space-footer: 24px;
   --space-dropdown: 4px;
   --space-cell-inline: 12px;
-  --titlebar-name-weight: 400;
-  --nav-font-weight: 400;
-  --nav-icon-stroke: 1.65;
+  --titlebar-name-weight: 600;
   --page-title-weight: 600;
-  --section-title-weight: 500;
+  --section-title-weight: 600;
 }

@@ -1,192 +1,306 @@
-import { $, get, escape, fmtNum, validText, safeLink } from './base.js';
+import { $, $$, get, icon, escape, fmtNum, validText, safeLink } from './base.js';
 import { drawMap, clampView } from './cartography.js';
-const jma = 'https://www.jma.go.jp/jma/jma-eng/jma-center/rsmc-hp-pub-eg/besttrack.html';
-export function bestTrack(s) {
-  return {
-    id: s.id,
-    name: s.name || s.id,
-    source: '日本气象厅 RSMC 东京',
-    url: jma,
-    forecasts: [],
-    analyses: s.points.map(([h, lon, lat, grade, pressure, kt]) => ({
-      time: new Date(h * 36e5).toISOString(),
-      lon,
-      lat,
-      grade,
-      pressure,
-      wind: kt == null ? null : kt * 0.514444,
-    })),
-  };
+import { frameStops, nearestFrame } from '../shared/timeline.mjs';
+import { atFix, normalizeTrack, bestTrack } from './tracks.js';
+export { bestTrack } from './tracks.js';
+
+function coordinate(value, positive, negative) {
+  return fmtNum(Math.abs(value), 1) + '°' + (value < 0 ? negative : positive);
 }
-export async function showTyphoons({ main, ctx }) {
-  main.innerHTML =
-    '<div class="page-head"><div class="seg storm-tabs" role="group" aria-label="路径资料"><button class="on" aria-pressed="true">当前与近期</button><button aria-pressed="false">历史最佳路径</button></div></div><div class="storm-filters"><select aria-label="台风年份" hidden></select><select aria-label="选择台风"></select><button class="btn">更新</button></div><p class="storm-status subtitle" role="status"></p><section class="panel storm-map"><canvas role="img" aria-label="台风分析与预报路径地图"></canvas><div class="storm-fix"></div></section><div class="storm-time"><label>定位时刻（北京时）<select aria-label="台风定位时刻"></select></label></div><div class="storm-details"></div>';
-  const tabs = [...main.querySelectorAll('.storm-tabs button')],
-    [year, choice] = main.querySelectorAll('.storm-filters select'),
-    retry = $('.storm-filters button', main),
-    status = $('.storm-status', main),
-    fix = $('.storm-fix', main),
-    canvas = $('canvas', main),
-    time = $('.storm-time select', main),
-    details = $('.storm-details', main);
-  let archive = false,
-    version = 0,
-    selection = 0,
-    storm = null,
+const caption = (p) => coordinate(p.lon, 'E', 'W') + '　' + coordinate(p.lat, 'N', 'S');
+const fullName = (entry, archived) =>
+  [archived ? entry.id : entry.number, entry.name, !archived && (entry.active ? '跟踪中' : '已停编')]
+    .filter(Boolean)
+    .join(' · ');
+
+export async function showTyphoons({ main, ctx, views }) {
+  main.classList.add('storm-page');
+  main.innerHTML = `<section class="storm-stage">
+    <div class="storm-filters">
+      <div class="seg storm-tabs" role="group" aria-label="路径资料">
+        <button>当前与近期</button><button>历史最佳路径</button>
+      </div>
+      <label class="storm-year">年份<select aria-label="台风年份"></select></label>
+      <label class="storm-choice">台风<select aria-label="选择台风"></select></label>
+      <button class="btn storm-update">${icon('refresh', 16)}更新</button>
+    </div>
+    <div class="storm-meta"><span class="storm-status" role="status"></span><span class="storm-source"></span></div>
+    <div class="storm-space">
+      <section class="panel storm-map" hidden>
+        <canvas role="img" aria-label="台风定位和路径"></canvas>
+        <div class="storm-fix" aria-live="polite"></div>
+      </section>
+      <div class="storm-empty panel" role="status"></div>
+    </div>
+    <div class="storm-time timeline panel" hidden>
+      <button id="play" aria-label="播放台风路径" aria-pressed="false">${icon('play', 17)}</button>
+      <button class="iconbtn storm-prev" aria-label="上一定位">${icon('left', 16)}</button>
+      <div class="storm-range">
+        <input type="range" min="0" max="1" value="0" aria-label="定位时间轴">
+        <div class="storm-endpoints"></div>
+      </div>
+      <button class="iconbtn storm-next" aria-label="下一定位">${icon('right', 16)}</button>
+      <label>北京时<select aria-label="台风定位时刻"></select></label>
+    </div>
+  </section><div class="storm-details"></div>`;
+  const state = views.storms;
+  state.archive ||= {};
+  state.recent ||= {};
+  let historical = state.mode === 'archive';
+  const current = () => (historical ? state.archive : state.recent);
+  const tabs = $$('.storm-tabs button', main);
+  const year = $('.storm-year select', main),
+    choice = $('.storm-choice select', main);
+  const time = $('.storm-time select', main),
+    range = $('.storm-range input', main);
+  const retry = $('.storm-update', main),
+    status = $('.storm-status', main);
+  const map = $('.storm-map', main),
+    empty = $('.storm-empty', main);
+  const canvas = $('canvas', map),
+    fix = $('.storm-fix', map);
+  const details = $('.storm-details', main),
+    source = $('.storm-source', main);
+  const player = $('.storm-time', main),
+    play = $('#play', player);
+  const prev = $('.storm-prev', player),
+    next = $('.storm-next', player);
+  let revision = 0,
+    track,
     rows = [],
-    list = null;
-  function plot() {
-    const p = storm?.analyses[Number(time.value)];
-    if (!p) {
-      fix.textContent = '';
-      void drawMap(canvas, null, { bbox: [95, 2, 165, 52] });
+    trackIndex = 0,
+    stops = [],
+    timer = 0,
+    load;
+  function cancelPending() {
+    revision++;
+    load?.abort();
+    load = new AbortController();
+    return revision;
+  }
+  function stop() {
+    clearTimeout(timer);
+    timer = 0;
+    play.setAttribute('aria-pressed', 'false');
+    play.setAttribute('aria-label', '播放台风路径');
+    play.innerHTML = icon('play', 17);
+  }
+  function reset(message) {
+    stop();
+    track = null;
+    details.replaceChildren();
+    source.replaceChildren();
+    time.replaceChildren();
+    map.hidden = player.hidden = true;
+    empty.hidden = false;
+    empty.innerHTML = `<h2>${escape(message)}</h2>`;
+  }
+  function unavailable(message, failure = false) {
+    reset(message);
+    if (failure) {
+      const b = document.createElement('button');
+      b.className = 'btn retry';
+      b.textContent = '重试';
+      b.onclick = populate;
+      empty.append(b);
+    }
+    if (!historical) {
+      const action = document.createElement('button');
+      action.className = 'btn archive-link';
+      action.textContent = '浏览历史最佳路径';
+      action.onclick = () => tabs[1].click();
+      empty.append(action);
+    }
+  }
+  function paint() {
+    if (!track || !ctx.active) return;
+    const { p, forecasts, bounds } = atFix(track, trackIndex);
+    const drawn = track;
+    void drawMap(
+      canvas,
+      { storms: [{ ...track, forecasts }], valid: p.time },
+      { bbox: clampView(bounds), cities: canvas.clientWidth >= 420 }
+    ).catch(() => {
+      if (ctx.active && track === drawn) unavailable('路径底图未加载', true);
+    });
+  }
+  function move(index) {
+    if (!track) return;
+    trackIndex = Math.min(track.analyses.length - 1, Math.max(0, index));
+    const { p, forecasts } = atFix(track, trackIndex);
+    // A live view following the newest fix continues to follow on refresh.
+    current().time = trackIndex === track.analyses.length - 1 ? null : p.time;
+    time.value = String(trackIndex);
+    range.value = String(stops[trackIndex]);
+    range.setAttribute('aria-valuetext', validText(p.time));
+    prev.disabled = trackIndex === 0;
+    next.disabled = trackIndex === track.analyses.length - 1;
+    fix.innerHTML = `<b>${escape(track.name)}</b><span>${caption(p)}</span>
+      ${Number.isFinite(p.pressure) ? '<span>' + fmtNum(p.pressure) + ' hPa</span>' : ''}
+      ${Number.isFinite(p.wind) ? '<span>' + fmtNum(p.wind, 1) + ' m/s</span>' : ''}
+      <span>${trackIndex + 1} / ${track.analyses.length}</span>`;
+    source.innerHTML = `${track.offline ? '缓存 · ' : ''}${safeLink(track.url, track.source)}
+      ${historical ? ' · 事后最佳路径' : forecasts.length ? ' · 实线定位，虚线预报' : ' · 机构定位'}`;
+    details.innerHTML = forecasts.length
+      ? `<section class="panel">
+      <h2>预报路径</h2>
+      <table><thead><tr><th>有效时刻（北京时）</th><th>中心位置</th><th>气压</th><th>风速</th></tr></thead>
+      <tbody>${forecasts
+        .map(
+          (row) => `<tr><td>${validText(row.time)}</td><td>${caption(row)}</td>
+        <td>${Number.isFinite(row.pressure) ? fmtNum(row.pressure) + ' hPa' : '—'}</td>
+        <td>${Number.isFinite(row.wind) ? fmtNum(row.wind, 1) + ' m/s' : '—'}</td></tr>`
+        )
+        .join('')}</tbody></table>
+    </section>`
+      : '';
+    paint();
+  }
+  const seek = (index) => {
+    stop();
+    move(index);
+  };
+  function playPath() {
+    if (!track || track.analyses.length < 2) return;
+    if (timer) {
+      stop();
       return;
     }
-    const pts = [...storm.analyses, ...(storm.forecasts || [])];
-    const xs = pts.map((p) => p.lon),
-      ys = pts.map((p) => p.lat);
-    let left = Math.min(...xs) - 5,
-      right = Math.max(...xs) + 5;
-    if (right - left > 180) {
-      left = p.lon - 24;
-      right = p.lon + 24;
+    if (trackIndex === track.analyses.length - 1) move(0);
+    play.setAttribute('aria-pressed', 'true');
+    play.setAttribute('aria-label', '暂停台风路径');
+    play.innerHTML = icon('pause', 17);
+    function tick() {
+      if (!ctx.active || !track || document.hidden) return stop();
+      move(trackIndex + 1);
+      if (trackIndex >= track.analyses.length - 1) return stop();
+      timer = setTimeout(tick, 520);
     }
-    const box = clampView([left, Math.min(...ys) - 4, right, Math.max(...ys) + 4]);
-    void drawMap(canvas, { storms: [storm], valid: p.time }, { bbox: box, cities: true });
-    fix.textContent = [
-      storm.name,
-      validText(p.time) + ' 北京时',
-      fmtNum(Math.abs(p.lon), 1) +
-        '°' +
-        (p.lon < 0 ? 'W' : 'E') +
-        ' ' +
-        fmtNum(Math.abs(p.lat), 1) +
-        '°' +
-        (p.lat < 0 ? 'S' : 'N'),
-      p.pressure != null ? p.pressure + ' hPa' : '',
-      p.wind != null ? fmtNum(p.wind, 1) + ' m/s' : '',
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    const preds = p === storm.analyses.at(-1) ? storm.forecasts || [] : [];
-    details.innerHTML =
-      '<p>' +
-      escape(storm.source) +
-      (archive ? ' · 事后最佳路径' : ' · 实线为机构定位') +
-      (preds.length ? '，虚线为本次预报' : '') +
-      '　' +
-      safeLink(storm.url, '路径来源') +
-      '</p>' +
-      (preds.length
-        ? '<table><thead><tr><th>预报有效时刻（北京时）</th><th>经度</th><th>纬度</th></tr></thead><tbody>' +
-          preds
-            .map(
-              (v) =>
-                '<tr><td>' +
-                validText(v.time) +
-                '</td><td>' +
-                fmtNum(v.lon, 1) +
-                '°</td><td>' +
-                fmtNum(v.lat, 1) +
-                '°</td></tr>',
-            )
-            .join('') +
-          '</tbody></table>'
-        : '');
-  }
-  function clear() {
-    storm = null;
-    time.replaceChildren();
-    time.disabled = true;
-    details.replaceChildren();
-    plot();
+    timer = setTimeout(tick, 520);
   }
   async function select() {
-    const seq = ++selection,
-      ver = version;
-    clear();
     if (!choice.value) return;
+    const seq = cancelPending();
+    reset('正在读取路径…');
+    const selected = choice.value;
+    if (current().id !== selected) current().time = null;
+    current().id = selected;
     try {
-      const s = archive
-        ? bestTrack(rows.find((s) => s.id === choice.value))
-        : await get('/api/typhoon?id=' + encodeURIComponent(choice.value), ctx.signal);
-      if (!ctx.active || seq !== selection || ver !== version) return;
-      storm = s;
-      time.replaceChildren(...s.analyses.map((p, i) => new Option(validText(p.time), String(i))));
-      time.value = String(s.analyses.length - 1);
-      time.disabled = false;
-      plot();
+      const s = historical
+        ? bestTrack(rows.find((s) => s.id === selected))
+        : await get('/api/typhoon?id=' + encodeURIComponent(selected), load.signal);
+      if (!ctx.active || seq !== revision) return;
+      track = normalizeTrack(s, selected);
+      const points = track.analyses;
+      const dates = points.map((p) => Date.parse(p.time));
+      stops = frameStops(dates);
+      time.replaceChildren(...points.map((p, i) => new Option(validText(p.time), String(i))));
+      range.max = String(stops.at(-1) || 1);
+      play.disabled = range.disabled = time.disabled = points.length < 2;
+      $('.storm-endpoints', main).innerHTML =
+        `<time>${validText(points[0].time)}</time><time>${validText(points.at(-1).time)}</time>`;
+      map.hidden = player.hidden = false;
+      empty.hidden = true;
+      const stamp = Date.parse(current().time);
+      move(Number.isFinite(stamp) ? nearestFrame(dates, stamp) : points.length - 1);
     } catch (e) {
-      if (ctx.active && seq === selection && ver === version)
-        status.textContent = '这条路径读取失败。' + e.message;
+      if (ctx.active && seq === revision) unavailable('路径读取失败，' + e.message, true);
     }
   }
   async function populate() {
-    const ver = ++version;
+    const seq = cancelPending();
+    reset('正在读取路径目录…');
+    tabs.forEach((button, i) => {
+      button.setAttribute('aria-pressed', String(Boolean(i) === historical));
+      button.classList.toggle('on', Boolean(i) === historical);
+    });
+    year.parentElement.hidden = !historical;
+    choice.parentElement.hidden = true;
     choice.replaceChildren();
-    clear();
-    status.textContent = '读取路径资料…';
+    retry.hidden = historical;
+    retry.disabled = true;
+    status.textContent = '';
     try {
-      if (archive) {
+      if (historical) {
         if (!year.length) {
-          const meta = await get('/assets/data/typhoons/index.json', ctx.signal);
-          if (!ctx.active || ver !== version) return;
+          const meta = await get('/assets/data/typhoons/index.json', load.signal);
+          if (!ctx.active || seq !== revision) return;
           year.replaceChildren(...meta.years.map((y) => new Option(y + ' 年', String(y))));
+          if (current().year) year.value = current().year;
         }
-        const entries = await get('/assets/data/typhoons/' + year.value + '.json.gz', ctx.signal);
-        if (!ctx.active || ver !== version) return;
+        current().year = year.value;
+        const entries = await get('/assets/data/typhoons/' + year.value + '.json.gz', load.signal);
+        if (!ctx.active || seq !== revision) return;
         rows = entries;
         status.textContent = year.value + ' 年 · ' + rows.length + ' 条已归档路径';
       } else {
-        list = await get('/api/typhoons', ctx.signal);
-        if (!ctx.active || ver !== version) return;
+        const list = await get('/api/typhoons', load.signal);
+        if (!ctx.active || seq !== revision) return;
         rows = list.items;
-        const active = rows.filter((p) => p.active).length;
-        status.textContent =
-          list.source +
-          ' · ' +
-          validText(list.checked) +
-          ' 北京时 · ' +
-          (active ? active + ' 个气旋正在跟踪' : '当前无活动气旋') +
-          (list.delayed ? ' · 最近一次成功更新' : '');
+        const active = rows.filter((r) => r.active).length;
+        const stale =
+          list.delayed || list.offline || Date.now() - Date.parse(list.checked) > 30 * 60_000;
+        status.textContent = `${list.source} · ${validText(list.checked)} 北京时 · ${stale ? '最近更新的记录' : active ? active + ' 个气旋正在跟踪' : '当前无活动气旋'}`;
       }
-      choice.replaceChildren(
-        ...rows.map(
-          (s) =>
-            new Option(
-              [archive ? s.id : s.number, s.name, archive ? '' : s.active ? '跟踪中' : '已停编']
-                .filter(Boolean)
-                .join(' · '),
-              s.id,
-            ),
-        ),
-      );
-      if (!archive && rows.some((s) => s.active)) choice.value = rows.find((s) => s.active).id;
+      retry.disabled = false;
+      if (!rows.length) {
+        unavailable(historical ? '该年暂无归档' : '监测目录暂无路径');
+        return;
+      }
+      choice.parentElement.hidden = false;
+      choice.replaceChildren(...rows.map((row) => new Option(fullName(row, historical), row.id)));
+      choice.value =
+        rows.find((row) => row.id === current().id)?.id ||
+        rows.find((row) => row.active)?.id ||
+        rows[0].id;
       await select();
     } catch (e) {
-      if (ctx.active && ver === version)
-        status.textContent = '资料暂时不可用。' + (archive ? e.message : '可切换历史最佳路径离线查看。');
+      if (!ctx.active || seq !== revision) return;
+      retry.disabled = false;
+      unavailable(historical ? '暂时无法读取本地归档' : '当前监测源不可用', true);
     }
   }
   tabs.forEach(
-    (btn, i) =>
-      (btn.onclick = () => {
-        archive = !!i;
-        tabs.forEach((el, j) => {
-          el.classList.toggle('on', i === j);
-          el.setAttribute('aria-pressed', String(i === j));
-        });
-        year.hidden = !archive;
-        retry.hidden = archive;
+    (b, i) =>
+      (b.onclick = () => {
+        if (historical === Boolean(i)) return;
+        historical = Boolean(i);
+        state.mode = historical ? 'archive' : 'recent';
         void populate();
-      }),
+      })
   );
-  year.onchange = populate;
+  year.onchange = () => {
+    current().id = null;
+    current().time = null;
+    void populate();
+  };
   choice.onchange = select;
-  time.onchange = plot;
   retry.onclick = populate;
-  const resize = new ResizeObserver(plot);
+  time.onchange = () => seek(Number(time.value));
+  range.oninput = () => seek(nearestFrame(stops, Number(range.value)));
+  range.onkeydown = (e) => {
+    const offset = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.key];
+    if (!offset) return;
+    e.preventDefault();
+    seek(trackIndex + offset);
+  };
+  prev.onclick = () => seek(trackIndex - 1);
+  next.onclick = () => seek(trackIndex + 1);
+  play.onclick = playPath;
+  const resize = new ResizeObserver(paint);
   resize.observe(canvas);
-  ctx.onClose(() => resize.disconnect());
+  document.addEventListener(
+    'visibilitychange',
+    () => {
+      if (document.hidden) stop();
+    },
+    { signal: ctx.signal }
+  );
+  ctx.onClose(() => {
+    revision++;
+    load?.abort();
+    stop();
+    resize.disconnect();
+  });
   await populate();
 }

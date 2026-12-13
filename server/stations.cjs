@@ -2,6 +2,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { readCmaStation } = require('./cma-stations.cjs');
+const { cityNow } = require('./cma-city.cjs');
+const {
+  freshStation,
+  STATION_RADIUS_KM: radius,
+  withinStationRange,
+} = require('../shared/outlook.mjs');
 const { cached, request } = require('./network.cjs');
 const places = require('../assets/data/places.json');
 const airports = require('../assets/data/stations.json').map(([id, lat, lon, name]) => ({
@@ -12,7 +18,7 @@ const airports = require('../assets/data/stations.json').map(([id, lat, lon, nam
 }));
 const table = fs.readFileSync(
   path.join(__dirname, '../assets/data/cma_national_station_info.dat'),
-  'utf8',
+  'utf8'
 );
 const national = table
   .trim()
@@ -29,7 +35,6 @@ const forecastPoints = places
   .filter((p) => p[7] === 2)
   .map(([id, , , , lat, lon]) => ({ id, lat, lon }));
 const HOUR = 3600000;
-const radius = 100;
 
 function distance(lat, lon, site) {
   const rad = Math.PI / 180;
@@ -85,12 +90,7 @@ function fresh(time, now) {
 }
 function nationalReading(payload, id, now = Date.now()) {
   const site = nationalById.get(id);
-  if (
-    !site ||
-    String(payload?.wmo) !== id ||
-    !payload.realtime ||
-    typeof payload.realtime !== 'object'
-  )
+  if (!site || String(payload?.wmo) !== id || !payload.realtime || typeof payload.realtime !== 'object')
     throw Error('国家站站报格式异常');
   const row = payload.realtime;
   function field(key, min, max) {
@@ -127,39 +127,91 @@ async function readQWeather(match) {
     'q-weather:realtime:v1:' + match.id,
     5 * 60000,
     async () => {
-      const response = await request(
-        'https://q-weather.info/api/weather/' + match.id + '/realtime/',
-        { timeout: 6500 },
-      );
+      const response = await request('https://q-weather.info/api/weather/' + match.id + '/realtime/', {
+        timeout: 6500,
+      });
       const value = await response.json();
       nationalReading(value, match.id);
       return { value };
     },
-    { stale: 3 * HOUR },
+    { stale: 3 * HOUR }
   );
   const station = nationalReading(payload, match.id);
   return station && { ...station, km: match.km ?? null, offline: Boolean(payload.offline) };
 }
-async function readNational(match, readCma=readCmaStation, readQ=readQWeather) {
-  const site=nationalById.get(match.id);
+async function readNational(match, readCma = readCmaStation, readQ = readQWeather) {
+  const site = nationalById.get(match.id);
   if (!site) throw Error('站号不在国家站目录中');
-  const [official,other]=await Promise.allSettled([readCma(match.id),readQ(match)]);
-  const cma=official.status==='fulfilled' && official.value
-    ? {...official.value,station:site.name,grade:site.grade,km:match.km??null} : null;
-  const q=other.status==='fulfilled'?other.value:null;
-  if (cma && (!q || Date.parse(cma.time)>=Date.parse(q.time))) return cma;
-  if (q) return cma ? {...q,cma} : q;
-  const failure=[official,other].find(r=>r.status==='rejected'&&r.reason?.statusCode!==404);
+  const [official, other] = await Promise.allSettled([readCma(match.id), readQ(match)]);
+  const cma =
+    official.status === 'fulfilled' && official.value
+      ? { ...official.value, station: site.name, grade: site.grade, km: match.km ?? null }
+      : null;
+  const q = other.status === 'fulfilled' ? other.value : null;
+  if (cma && (!q || Date.parse(cma.time) >= Date.parse(q.time))) return cma;
+  if (q) return cma ? { ...q, cma } : q;
+  const failure = [official, other].find(
+    (r) => r.status === 'rejected' && r.reason?.statusCode !== 404
+  );
   if (failure) throw failure.reason;
   return null;
 }
-async function withCmaReport(result,match) {
-  const id=match.national?.id;
-  if (!id||result.closest?.id!==id||result.cmaChecked) return result;
-  const prior=result.station;
-  const q=prior?.kind==='national'&&prior.id===id&&fresh(Date.parse(prior.time),Date.now())?prior:null;
-  const station=await readNational(match.national,readCmaStation,async()=>q).catch(()=>null);
-  return station?{...result,station,nationalState:'ready',cmaChecked:true}:result;
+// A city's publication time is not the instrument observation time. Only
+// use that product for the same reference station when a station report is absent.
+async function readReference(match, readLand = readNational, readCity = cityNow) {
+  let landFailure;
+  try {
+    const report = await readLand(match);
+    if (report && report.id === match.id && freshStation(report)) return report;
+  } catch (error) {
+    landFailure = error;
+  }
+  const site = nationalById.get(match.id);
+  if (!site) throw Error('站号不在国家站目录中');
+  try {
+    const city = await readCity(match.id);
+    if (city?.id === match.id && freshStation(city)) {
+      return {
+        ...city,
+        kind: 'city',
+        source: '中国气象局城市实况',
+        station: city.name,
+        km: match.km ?? null,
+        timeKind: 'updated',
+      };
+    }
+  } catch (error) {
+    if (error.statusCode !== 404) throw error;
+  }
+  if (landFailure) throw landFailure;
+  return null;
+}
+
+async function withCmaReport(result, match) {
+  const id = match.national?.id;
+  if (!id || result.closest?.id !== id || result.cityChecked) return result;
+  if (match.national.km != null && !withinStationRange(match.national.km)) {
+    if (result.station?.kind === 'aviation') return result;
+    return observations(match);
+  }
+  if (
+    result.cmaChecked &&
+    result.station?.kind !== 'aviation' &&
+    result.station?.id === id &&
+    freshStation(result.station)
+  )
+    return result;
+  const prior = result.station;
+  const q =
+    prior?.kind === 'national' && prior.id === id && fresh(Date.parse(prior.time), Date.now())
+      ? prior
+      : null;
+  const station = await readReference(match.national, async (match) =>
+    result.cmaChecked ? q : readNational(match, readCmaStation, async () => q)
+  ).catch(() => null);
+  return station
+    ? { ...result, station, nationalState: 'ready', cmaChecked: true, cityChecked: true }
+    : result;
 }
 async function readAviation(matches) {
   if (!matches.length) return null;
@@ -170,13 +222,13 @@ async function readAviation(matches) {
     async () => {
       const response = await request(
         'https://aviationweather.gov/api/data/metar?ids=' + ids + '&format=json&hours=4',
-        { timeout: 7000 },
+        { timeout: 7000 }
       );
       const list = response.status === 204 ? [] : await response.json();
       if (!Array.isArray(list)) throw Error('航空站报格式异常');
       return { value: { list } };
     },
-    { stale: 3 * HOUR },
+    { stale: 3 * HOUR }
   );
   for (const match of matches) {
     const report = result.list
@@ -184,7 +236,7 @@ async function readAviation(matches) {
         (r) =>
           r?.icaoId === match.id &&
           Number.isFinite(r.temp) &&
-          fresh(Number(r.obsTime) * 1000, Date.now()),
+          fresh(Number(r.obsTime) * 1000, Date.now())
       )
       .sort((a, b) => b.obsTime - a.obsTime)[0];
     if (report)
@@ -204,13 +256,13 @@ async function readAviation(matches) {
   }
   return null;
 }
-async function observations(match, readLand = readNational, readAir = readAviation) {
+async function observations(match, readLand = readReference, readAir = readAviation) {
   let nationalState = 'out-of-range';
   const closest = match.national && {
     ...match.national,
     name: nationalById.get(match.national.id).name,
   };
-  if (closest) {
+  if (closest && (closest.km == null || withinStationRange(closest.km))) {
     try {
       const station = await readLand(closest);
       if (station) return { station, closest, nationalState: 'ready' };
@@ -225,4 +277,12 @@ async function observations(match, readLand = readNational, readAir = readAviati
     return { station: null, closest, nationalState, aviationUnavailable: true };
   }
 }
-module.exports = { matchLocation, matchFromQuery, observations, nationalReading, readNational, withCmaReport };
+module.exports = {
+  matchLocation,
+  matchFromQuery,
+  observations,
+  nationalReading,
+  readNational,
+  readReference,
+  withCmaReport,
+};
