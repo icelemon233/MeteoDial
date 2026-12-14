@@ -16,10 +16,12 @@ New-Item -ItemType Directory -Force -Path $uiApp,$uiData | Out-Null
 $uiUserFile=Join-Path $uiApp '用户资料.txt';$uiDataFile=Join-Path $uiData '设置.txt'
 [IO.File]::WriteAllText($uiUserFile,'keep custom UI installation files');[IO.File]::WriteAllText($uiDataFile,'keep custom UI application data')
 $uiArgs=@('/CURRENTUSER','/NORESTART','/CINNAQAENTRY','/CINNAAUTO','/CINNAQAEXIT',('/DIR="'+$uiApp+'"'),'/TASKS=desktopicon,startmenuicon')
+# Copying and verifying the bundled weather archive can exceed two minutes.
+$uiWaitMs = if ((Get-Item -LiteralPath $uiSetup).Length -gt 1GB) { 300000 } else { 120000 }
 function Invoke-UiQa([string]$Label,[string[]]$Extra=@(),[bool]$ExpectedSuccess=$true){
   $uiLog=Join-Path $uiRoot ($Label+'.log')
   $uiProcess=Start-Process -FilePath $uiSetup -ArgumentList ($uiArgs+$Extra+@('/LOG="'+$uiLog+'"')) -WindowStyle Hidden -PassThru
-  if(-not $uiProcess.WaitForExit(120000)){throw "Native UI QA timed out: $uiLog"}
+  if(-not $uiProcess.WaitForExit($uiWaitMs)){throw "Native UI QA timed out: $uiLog"}
   if($ExpectedSuccess -and $uiProcess.ExitCode -ne 0){throw "Native UI QA failed: $uiLog"}
   if(-not $ExpectedSuccess -and $uiProcess.ExitCode -eq 0){throw "Native UI QA should have cancelled: $uiLog"}
   if(-not ([IO.File]::ReadAllText($uiLog).Contains('Custom native installer UI initialized.'))){throw 'The real native presentation did not initialize.'}
