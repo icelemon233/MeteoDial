@@ -11,7 +11,7 @@ const defaults = {
   recent: [],
   place: '',
   playbackRate: 1,
-  version: '0.10.0',
+  version: '1.6.1',
 };
 function saved(key, fallback) {
   try {

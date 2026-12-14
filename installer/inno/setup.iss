@@ -1,6 +1,7 @@
 ; Shared Cinna installer. Product settings are supplied by build.ps1.
 ; Keep this file byte-identical in FanController, LanDrop and NetworkToolbox.
 #include BuildConfig
+#define UninstallEntry ProductName + " - 卸载程序.exe"
 #ifndef RequiresWebView2
 #if ProductKind == "fan" || ProductKind == "landrop" || ProductKind == "media"
   #define RequiresWebView2 "1"
@@ -16,7 +17,7 @@ AppVersion={#AppVersion}
 AppVerName={#ProductName} {#AppVersion}
 AppPublisher=Cinna
 VersionInfoCompany=Cinna
-VersionInfoDescription={#ProductName} 安装程序
+VersionInfoDescription={#ProductName} - 安装程序
 VersionInfoVersion={#AppVersion}.0
 VersionInfoProductName={#ProductName}
 DefaultDirName={code:DefaultInstallDir}
@@ -98,6 +99,7 @@ Name: startmenuicon; Description: "创建开始菜单快捷方式(&S)"; Flags: c
 
 [Files]
 Source: "{#UiDirectory}\InstallerUi.dll"; Flags: dontcopy noencryption
+Source: "{#UiDirectory}\{#UninstallEntry}"; DestDir: "{app}"; Flags: ignoreversion; Check: UseNamedUninstaller
 Source: "{#SceneDirectory}\scene-day.jpg"; Flags: dontcopy noencryption
 Source: "{#SceneDirectory}\scene-night.jpg"; Flags: dontcopy noencryption
 Source: "{#ArtworkDirectory}\header.png"; DestName: "installer-icon.png"; Flags: dontcopy noencryption
@@ -114,7 +116,8 @@ Source: "{#PayloadManifest}"; DestName: "payload-files.txt"; Flags: dontcopy
 [Icons]
 Name: "{#DesktopLink}"; Filename: "{app}\{#Executable}"; Parameters: "{#LaunchArguments}"; WorkingDir: "{app}"; IconFilename: "{app}\{#ShortcutIcon}"; AppUserModelID: "{#AppUserModelId}"; Tasks: desktopicon
 Name: "{#StartMenuDirectory}\{#ProductName}"; Filename: "{app}\{#Executable}"; Parameters: "{#LaunchArguments}"; WorkingDir: "{app}"; IconFilename: "{app}\{#ShortcutIcon}"; AppUserModelID: "{#AppUserModelId}"; Tasks: startmenuicon
-Name: "{#StartMenuDirectory}\卸载 {#ProductName}"; Filename: "{uninstallexe}"; IconFilename: "{app}\{#ShortcutIcon}"; Tasks: startmenuicon
+Name: "{#StartMenuDirectory}\卸载 {#ProductName}"; Filename: "{uninstallexe}"; IconFilename: "{app}\{#ShortcutIcon}"; Tasks: startmenuicon; Check: not UseNamedUninstaller
+Name: "{#StartMenuDirectory}\卸载 {#ProductName}"; Filename: "{app}\{#UninstallEntry}"; IconFilename: "{app}\{#ShortcutIcon}"; Tasks: startmenuicon; Check: UseNamedUninstaller
 
 [Code]
 const
@@ -350,6 +353,8 @@ begin
   Result := False;
   for I := 1 to ParamCount do if CompareText(ParamStr(I), '/' + Name) = 0 then begin Result := True; exit; end;
 end;
+
+#include "authorization.iss"
 
 function OwnsShortcut(Path, Target: String): Boolean;
 var Shell, Folder, Item, Link: Variant; ActualTarget: String;
@@ -602,6 +607,8 @@ begin
 #endif
   if not ManifestLoaded then begin ExtractTemporaryFile('payload-files.txt'); ManifestLoaded := LoadStringsFromFile(ExpandConstant('{tmp}\payload-files.txt'), Manifest); end;
   if not ManifestLoaded then begin Result := '无法读取安装文件清单，程序文件未修改。'; exit; end;
+  Result := CheckUninstallEntry;
+  if Result <> '' then exit;
   for I := 0 to GetArrayLength(Manifest) - 1 do begin
     Target := AddBackslash(ExpandConstant('{app}')) + Manifest[I];
     if (ExistingDirectory = '') and FileExists(Target) then begin Result := '目标文件夹中已有同名文件，请选择新的应用文件夹：' + Manifest[I]; exit; end;
@@ -640,6 +647,7 @@ begin
   end;
   if CurStep <> ssPostInstall then exit;
   InstallCommitted := True;
+  RegisterUninstallEntry;
 #if ProductKind == "weather"
   RetirePreviousWeatherLinks;
 #endif
@@ -668,6 +676,7 @@ begin
   if not WizardIsTaskSelected('startmenuicon') then begin
     RemoveOwnedShortcut(ExpandConstant('{#StartMenuDirectory}\{#ProductName}.lnk'), ExpandConstant('{app}\{#Executable}'));
     RemoveOwnedShortcut(ExpandConstant('{#StartMenuDirectory}\卸载 {#ProductName}.lnk'), ExpandConstant('{uninstallexe}'));
+    if UseNamedUninstaller then RemoveOwnedShortcut(ExpandConstant('{#StartMenuDirectory}\卸载 {#ProductName}.lnk'), UninstallEntryPath);
     RemoveDir(ExpandConstant('{#StartMenuDirectory}'));
   end;
   RegWriteDWordValue(SelectedRoot, InnoKey, 'CinnaDesktopShortcut', Ord(WizardIsTaskSelected('desktopicon')));
